@@ -20,6 +20,7 @@ import { attach, detach } from './lib/attach.mjs';
 import { copyInstructions } from './lib/instructions.mjs';
 import { refreshHooks } from './lib/hooks.mjs';
 import { readHostMcpServers, extractMcpDomains, extractHttpMcpServers, copyMcpServers, writeContainerSettings, copySettingsLocal } from './lib/mcp-servers.mjs';
+import { loadMcpAccess, applyMcpAccess } from './lib/mcp-access.mjs';
 import { workspaceId, workspaceDataDir, sessionId, randomSessionSuffix, sanitizeSessionName } from './lib/workspace-id.mjs';
 import { selectFromList } from './lib/select.mjs';
 import { createAuditLogger } from './lib/audit.mjs';
@@ -489,9 +490,25 @@ const mcpDomains = extractMcpDomains(hostMcpServers);
 // Auth never enters the container: static headers come from host config,
 // OAuth access tokens are read from the host Keychain per request.
 const httpMcpServers = extractHttpMcpServers(hostMcpServers);
-// Always write mcp-servers.json (even empty) to clear stale configs from previous runs.
 // MCPs are read-only by default; pass --mcp-rw to allow write operations.
-writeFileSync(join(DATA_DIR, 'mcp-servers.json'), JSON.stringify({ _readOnly: !mcpRw, ...httpMcpServers }, null, 2) + '\n');
+// mcp.writable / mcp.read_only in ~/.moat/config.yml and .moat.yml set it per server.
+let mcpAccess = {};
+try {
+  mcpAccess = loadMcpAccess(workspace);
+} catch (e) {
+  err(`Invalid MCP access config: ${e.message}`);
+  process.exit(1);
+}
+const { servers: proxiedMcpServers, unknown: unknownMcpAccess } = applyMcpAccess(httpMcpServers, mcpAccess);
+if (unknownMcpAccess.length > 0) {
+  log(`MCP access set for server${unknownMcpAccess.length === 1 ? '' : 's'} not proxied in this session ${DIM}(${unknownMcpAccess.join(', ')})${RESET}`);
+}
+const writableMcp = Object.keys(proxiedMcpServers).filter(name => proxiedMcpServers[name].readOnly === false);
+if (writableMcp.length > 0 && !mcpRw) {
+  log(`Writable MCP server${writableMcp.length === 1 ? '' : 's'} ${DIM}(${writableMcp.join(', ')})${RESET}`);
+}
+// Always write mcp-servers.json (even empty) to clear stale configs from previous runs.
+writeFileSync(join(DATA_DIR, 'mcp-servers.json'), JSON.stringify({ _readOnly: !mcpRw, ...proxiedMcpServers }, null, 2) + '\n');
 if (Object.keys(httpMcpServers).length > 0) {
   log(`Proxying ${Object.keys(httpMcpServers).length} HTTP MCP server${Object.keys(httpMcpServers).length === 1 ? '' : 's'} through tool-proxy ${DIM}(${Object.keys(httpMcpServers).join(', ')})${RESET}`);
 }
