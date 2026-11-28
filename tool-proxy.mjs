@@ -13,6 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanForSecrets, isBlockingMode, loadCustomPatterns } from './lib/secrets.mjs';
 import { readHostAgentSettings } from './lib/claude-config.mjs';
+import { createHeadersHelperCache } from './lib/mcp-headers-helper.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.TOOL_PROXY_PORT || '9876');
@@ -560,6 +561,9 @@ async function getOAuthAccessToken(serverName) {
   return found.entry.accessToken;
 }
 
+// headersHelper results per MCP server (helpers run on the host, never in the container)
+const mcpHelperHeaders = createHeadersHelperCache({ cwd: WORKSPACE_PATH || undefined });
+
 // Load MCP server config from DATA_DIR/mcp-servers.json (hot-reload on each request)
 function loadMcpServers() {
   const configPath = join(DATA_DIR, 'mcp-servers.json');
@@ -569,6 +573,13 @@ function loadMcpServers() {
     }
   } catch {}
   return {};
+}
+
+// Merge headers by lowercase name so injected auth replaces, never duplicates, a forwarded header.
+function setHeaders(target, headers) {
+  for (const [key, value] of Object.entries(headers)) {
+    target[key.toLowerCase()] = value;
+  }
 }
 
 function sendJson(res, statusCode, data) {
@@ -1089,9 +1100,17 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         upstreamHeaders['authorization'] = `Bearer ${token}`;
-      } else if (serverConfig.headers) {
-        for (const [key, value] of Object.entries(serverConfig.headers)) {
-          upstreamHeaders[key] = value;
+      } else {
+        // Static headers first; headersHelper output wins on conflicts, as in Claude Code.
+        setHeaders(upstreamHeaders, serverConfig.headers || {});
+        if (serverConfig.headersHelper) {
+          try {
+            setHeaders(upstreamHeaders, await mcpHelperHeaders.get(serverName, serverConfig));
+          } catch (e) {
+            process.stderr.write(`[tool-proxy] mcp/${serverName} ${e.message}\n`);
+            sendJson(res, 502, { success: false, error: `headersHelper failed for MCP server '${serverName}' on the host` });
+            return;
+          }
         }
       }
 
@@ -1100,6 +1119,21 @@ const server = http.createServer(async (req, res) => {
         headers: upstreamHeaders,
         body: body.length > 0 ? body : undefined,
       });
+
+      // headersHelper 401 — rerun the helper once in case its credential rotated.
+      if (serverConfig.oauth !== true && serverConfig.headersHelper && upstreamRes.status === 401) {
+        try {
+          setHeaders(upstreamHeaders, await mcpHelperHeaders.get(serverName, serverConfig, { force: true }));
+          await upstreamRes.body?.cancel();
+          upstreamRes = await fetch(upstreamUrl, {
+            method: req.method,
+            headers: upstreamHeaders,
+            body: body.length > 0 ? body : undefined,
+          });
+        } catch (e) {
+          process.stderr.write(`[tool-proxy] mcp/${serverName} ${e.message}\n`);
+        }
+      }
 
       // OAuth 401 — force-refresh once in case upstream revoked the token or
       // our cached copy is stale (e.g., host Claude Code rotated refresh token).
