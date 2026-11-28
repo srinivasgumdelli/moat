@@ -97,3 +97,13 @@ domains:
 #     - "my-tool[extras]==1.2.0"
 #   npm:
 #     - prettier
+
+# MCP write access - proxied MCP servers are read-only unless moat runs with
+# --mcp-rw. List servers by name to change that per server. ~/.moat/config.yml
+# takes the same section for every project; entries here override it.
+# A read_only entry stays read-only even with --mcp-rw.
+# mcp:
+#   writable:
+#     - murmur
+#   read_only:
+#     - notion

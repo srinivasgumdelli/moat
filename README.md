@@ -248,9 +248,11 @@ Language servers (`typescript-language-server`, `pyright`, `gopls`) start lazily
 
 ## MCP servers
 
-Moat forwards host-configured MCP servers into the container, but MCP auth credentials never enter the container. There are four handling paths:
+Moat forwards host-configured MCP servers into the container, but MCP auth credentials never enter the container. There are five handling paths:
 
 **Static-header MCPs** (HTTP servers configured with explicit `headers:` in `~/.claude.json`): the URL is rewritten to `http://host.docker.internal:<proxy-port>/mcp/<name>` and the container authenticates to tool-proxy with the moat shared-secret bearer token. Tool-proxy reads the real `headers:` from `~/.moat/data/mcp-servers.json` on each request and injects them into the upstream call.
+
+**headersHelper MCPs** (HTTP servers configured with a Claude Code `headersHelper` command): same proxy path. Tool-proxy runs the helper on the host, in the workspace directory, with `CLAUDE_CODE_MCP_SERVER_NAME` and `CLAUDE_CODE_MCP_SERVER_URL` set, and injects the headers it prints. Results are cached for 60 seconds, and a 401 from the upstream reruns the helper once. The helper command itself never enters the container. Localhost servers with `headers:` or `headersHelper` are proxied too; unauthenticated localhost servers are reached directly through `host.docker.internal`.
 
 **OAuth MCPs** (HTTP servers without `headers:`, e.g. `datadog-mcp`): same proxy path, but tool-proxy reads the access token from the host macOS Keychain at request time (exactly one Keychain item: `Claude Code-credentials`, the same one Claude Code itself uses). Tokens are refreshed on the host via OAuth 2.1 `refresh_token` grant, single-flighted per server, and written back to the Keychain. A 401 from the upstream triggers one force-refresh and retry.
 
@@ -258,7 +260,17 @@ Moat forwards host-configured MCP servers into the container, but MCP auth crede
 
 **stdio MCPs**: forwarded into the container only if the `command` is in `KNOWN_CONTAINER_COMMANDS` (`node`, `npx`, `python3`, `uvx`, `bun`, etc.). stdio servers that rely on host-only binaries are skipped.
 
-All proxied MCPs are subject to the read-only gate — `tools/call` requests for write-pattern tool names are blocked by tool-proxy. Controlled by `_readOnly` in `~/.moat/data/mcp-servers.json` (default true). Pass `--mcp-rw` to `moat` to opt out.
+All proxied MCPs are subject to the read-only gate — `tools/call` requests for write-pattern tool names are blocked by tool-proxy. Controlled by `_readOnly` in `~/.moat/data/mcp-servers.json` (default true). Pass `--mcp-rw` to `moat` to opt out for every server.
+
+To allow writes on individual servers, list them by their name in the host Claude Code config. `~/.moat/config.yml` applies to every project, and `.moat.yml` overrides it per server for one project:
+
+```yaml
+mcp:
+  writable:
+    - murmur      # e.g. shared agent memory
+  read_only:
+    - notion      # stays read-only even with --mcp-rw
+```
 
 Because proxied MCPs always go through `host.docker.internal`, the upstream MCP host (e.g. `mcp.datadoghq.com`, `paxos-be.glean.com`) does not need to be in the squid allowlist. The container only reaches tool-proxy, and tool-proxy reaches the upstream from the host.
 
