@@ -53,6 +53,13 @@ test('extractHttpMcpServers prefers configured headers over a host OAuth token o
   assert.deepEqual(result, { murmur: { url: 'http://localhost:4444/mcp', headersHelper: 'helper' } });
 });
 
+test('extractHttpMcpServers still proxies remote servers as OAuth when the keychain is unreadable', () => {
+  const result = extractHttpMcpServers({
+    remote: { type: 'http', url: 'https://mcp.example.com/mcp' },
+  }, { oauthNames: null });
+  assert.deepEqual(result, { remote: { url: 'https://mcp.example.com/mcp', oauth: true } });
+});
+
 test('extractHttpMcpServers still treats remote servers without a host token as skipped OAuth', () => {
   const result = extractHttpMcpServers({
     linked: { type: 'http', url: 'https://mcp.example.com/mcp' },
