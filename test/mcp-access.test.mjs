@@ -59,6 +59,15 @@ test('.moat.yml can make a user-level read_only server writable', () => {
   }
 });
 
+test('loadMcpAccess ignores trailing comments on list items', () => {
+  const { root, home, workspace } = setup({ global: 'mcp:\n  writable:\n    - murmur      # shared memory\n' });
+  try {
+    assert.deepEqual(loadMcpAccess(workspace, home), { murmur: 'writable' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('loadMcpAccess accepts inline lists', () => {
   const { root, home, workspace } = setup({ global: 'mcp:\n  writable: [murmur, "linear"]\n  read_only: []\n' });
   try {
